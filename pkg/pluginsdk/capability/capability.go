@@ -18,6 +18,15 @@ const (
 	// NetworkAccessProvider marks a resident plugin that gives the deployment
 	// an overlay-network identity (Tailscale, NetBird, ...). Added in v0.16.0.
 	NetworkAccessProvider = "network_access_provider.v1"
+	// NotificationChannel provides a kind of notification destination, such
+	// as a push service, that users add in their notification settings.
+	NotificationChannel = "notification_channel.v1"
+	// IssueTracker mirrors the problem reports users file in Silo to an
+	// outside issue tracker, such as Seerr. Added in v0.38.0.
+	IssueTracker = "issue_tracker.v1"
+	// RequestSystem is a whole request system: the plugin runs requests and
+	// the host stores its records and enforces permissions.
+	RequestSystem = "request_system.v1"
 )
 
 // KnownTypes lists every capability type recognized by this SDK version.
@@ -36,4 +45,7 @@ var KnownTypes = []string{
 	ScanSource,
 	WatchSyncProvider,
 	NetworkAccessProvider,
+	NotificationChannel,
+	IssueTracker,
+	RequestSystem,
 }

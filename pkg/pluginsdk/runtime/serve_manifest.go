@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
+	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/capability"
 	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
 )
 
@@ -46,6 +47,13 @@ type serveManifestOptions struct {
 	authProviderChecks           pluginv1.AuthProviderChecksServer
 	networkIdentityAuth          pluginv1.NetworkIdentityAuthServer
 	configurationChecks          pluginv1.ConfigurationChecksServer
+	notificationChannel          pluginv1.NotificationChannelServer
+	watchSyncCustomLists         pluginv1.WatchSyncCustomListServiceServer
+	issueTracker                 pluginv1.IssueTrackerServer
+	issueTrackerMessages         pluginv1.IssueTrackerMessagesServer
+	episodeOrders                pluginv1.EpisodeOrdersServer
+	requestFulfillment           pluginv1.RequestFulfillmentServer
+	requestSystem                pluginv1.RequestSystemServer
 	configure                    ConfigureFunc
 }
 
@@ -61,6 +69,16 @@ func WithWatchSyncDeviceAuthorization(
 ) ServeManifestOption {
 	return func(options *serveManifestOptions) {
 		options.watchSyncDeviceAuthorization = server
+	}
+}
+
+// WithWatchSyncCustomLists registers the separate WatchSyncCustomListService
+// for a watch-sync provider whose descriptor sets provides_custom_lists. One
+// server answers for every such capability; each request names its
+// capability_id in its context.
+func WithWatchSyncCustomLists(server pluginv1.WatchSyncCustomListServiceServer) ServeManifestOption {
+	return func(options *serveManifestOptions) {
+		options.watchSyncCustomLists = server
 	}
 }
 
@@ -94,6 +112,54 @@ func WithNetworkIdentityAuth(server pluginv1.NetworkIdentityAuthServer) ServeMan
 func WithConfigurationChecks(server pluginv1.ConfigurationChecksServer) ServeManifestOption {
 	return func(options *serveManifestOptions) {
 		options.configurationChecks = server
+	}
+}
+
+// WithNotificationChannel registers the NotificationChannel service for a
+// plugin that declares notification_channel.v1 capabilities. One server
+// answers for every such capability in the manifest; each request names its
+// capability_id.
+func WithNotificationChannel(server pluginv1.NotificationChannelServer) ServeManifestOption {
+	return func(options *serveManifestOptions) {
+		options.notificationChannel = server
+	}
+}
+
+// WithIssueTracker registers the IssueTracker service for a plugin that
+// declares issue_tracker.v1 capabilities. One server answers for every such
+// capability in the manifest; each request names its capability_id.
+func WithIssueTracker(server pluginv1.IssueTrackerServer) ServeManifestOption {
+	return func(options *serveManifestOptions) {
+		options.issueTracker = server
+	}
+}
+
+// WithIssueTrackerMessages registers the separate IssueTrackerMessages
+// service (PostMessage, GetMessages) for a plugin whose issue_tracker.v1
+// capabilities set relays_messages. One server answers for every such
+// capability; each request names its capability_id.
+func WithIssueTrackerMessages(server pluginv1.IssueTrackerMessagesServer) ServeManifestOption {
+	return func(options *serveManifestOptions) {
+		options.issueTrackerMessages = server
+	}
+}
+
+// WithRequestSystem registers the RequestSystem service for a plugin that
+// declares a request_system.v1 capability. The host must support the
+// capability; see docs/request-system.md.
+func WithRequestSystem(server pluginv1.RequestSystemServer) ServeManifestOption {
+	return func(options *serveManifestOptions) {
+		options.requestSystem = server
+	}
+}
+
+// WithEpisodeOrders registers the EpisodeOrders service (v0.37.0), which lists
+// the episode orders a metadata provider can serve for a series. Declare it with
+// the metadata key "episode_orders": true on the metadata_provider.v1
+// capability; the host does not call the service otherwise.
+func WithEpisodeOrders(server pluginv1.EpisodeOrdersServer) ServeManifestOption {
+	return func(options *serveManifestOptions) {
+		options.episodeOrders = server
 	}
 }
 
@@ -135,10 +201,17 @@ func ServeManifest(manifestBytes []byte, version string, servers CapabilityServe
 // ServeManifestWithOptions is ServeManifest plus options that add services or
 // a Configure callback introduced after the released CapabilityServers shape.
 // Besides manifest errors, it panics when an auth_provider.v1 capability
-// declares "connection_test": true but no AuthProviderChecks server would be
-// registered, or declares the "network" auth mode but no NetworkIdentityAuth
+// declares "connection_test": true or "group_membership": true but no
+// AuthProviderChecks server would be registered, or declares the "network" auth mode but no NetworkIdentityAuth
 // or no AuthProviderChecks server would be registered, and when the manifest
-// declares "configuration_check": true without WithConfigurationChecks.
+// declares "configuration_check": true without WithConfigurationChecks. It
+// also panics when a watch_sync_provider.v1 capability sets
+// provides_custom_lists without WithWatchSyncCustomLists, when
+// WithWatchSyncCustomLists passes a server but no capability sets the flag,
+// when a metadata_provider.v1 capability declares "episode_orders": true
+// without WithEpisodeOrders, when an issue_tracker.v1 capability's
+// relays_messages and WithIssueTrackerMessages don't come together, and when
+// a request_system.v1 capability and WithRequestSystem don't come together.
 func ServeManifestWithOptions(
 	manifestBytes []byte,
 	version string,
@@ -183,6 +256,7 @@ func manifestServeConfig(
 		service     string
 	}{
 		{hasChecks, manifest.AuthProviderSupportsConnectionTest, fmt.Sprintf("%q", manifest.AuthProviderConnectionTestKey), "AuthProviderChecks"},
+		{hasChecks, manifest.AuthProviderReportsGroupMembership, fmt.Sprintf("%q", manifest.AuthProviderGroupMembershipKey), "AuthProviderChecks"},
 		{hasChecks, manifest.AuthProviderUsesNetworkIdentity, networkMode, "AuthProviderChecks"},
 		{hasNetwork, manifest.AuthProviderUsesNetworkIdentity, networkMode, "NetworkIdentityAuth"},
 	} {
@@ -205,6 +279,61 @@ func manifestServeConfig(
 		return ServeConfig{}, fmt.Errorf("plugin manifest declares %q but no ConfigurationChecks server is registered; pass runtime.WithConfigurationChecks",
 			manifest.ConfigurationCheckKey)
 	}
+	if isNilServer(resolved.episodeOrders) {
+		resolved.episodeOrders = nil
+	}
+	if resolved.episodeOrders == nil {
+		for _, descriptor := range m.GetCapabilities() {
+			if manifest.MetadataProviderSupportsEpisodeOrders(descriptor) {
+				return ServeConfig{}, fmt.Errorf("plugin capability %q declares %q but no EpisodeOrders server is registered; pass runtime.WithEpisodeOrders",
+					descriptor.GetId(), manifest.EpisodeOrdersKey)
+			}
+		}
+	}
+	if isNilServer(resolved.notificationChannel) {
+		resolved.notificationChannel = nil
+	}
+	if resolved.notificationChannel == nil {
+		for _, descriptor := range m.GetCapabilities() {
+			if descriptor.GetType() == capability.NotificationChannel {
+				return ServeConfig{}, fmt.Errorf("plugin capability %q is %s but no NotificationChannel server is registered; pass runtime.WithNotificationChannel",
+					descriptor.GetId(), capability.NotificationChannel)
+			}
+		}
+	}
+	if isNilServer(resolved.watchSyncCustomLists) {
+		resolved.watchSyncCustomLists = nil
+	}
+	if err := checkWatchSyncCustomLists(m, resolved.watchSyncCustomLists != nil); err != nil {
+		return ServeConfig{}, err
+	}
+	if isNilServer(resolved.issueTracker) {
+		resolved.issueTracker = nil
+	}
+	if resolved.issueTracker == nil {
+		for _, descriptor := range m.GetCapabilities() {
+			if descriptor.GetType() == capability.IssueTracker {
+				return ServeConfig{}, fmt.Errorf("plugin capability %q is %s but no IssueTracker server is registered; pass runtime.WithIssueTracker",
+					descriptor.GetId(), capability.IssueTracker)
+			}
+		}
+	}
+	if isNilServer(resolved.issueTrackerMessages) {
+		resolved.issueTrackerMessages = nil
+	}
+	if err := checkIssueTrackerMessages(m, resolved.issueTrackerMessages != nil); err != nil {
+		return ServeConfig{}, err
+	}
+	if isNilServer(resolved.requestSystem) {
+		resolved.requestSystem = nil
+	}
+	if err := checkRequestSystem(m, resolved.requestSystem != nil); err != nil {
+		return ServeConfig{}, err
+	}
+	fulfillment, err := bindFulfillment(m, resolved.requestFulfillment)
+	if err != nil {
+		return ServeConfig{}, err
+	}
 	servers.Runtime = &manifestRuntime{manifest: m, configure: resolved.configure}
 	return ServeConfig{
 		Servers: servers,
@@ -213,6 +342,80 @@ func manifestServeConfig(
 			authProviderChecks:           resolved.authProviderChecks,
 			networkIdentityAuth:          resolved.networkIdentityAuth,
 			configurationChecks:          resolved.configurationChecks,
+			notificationChannel:          resolved.notificationChannel,
+			watchSyncCustomLists:         resolved.watchSyncCustomLists,
+			issueTracker:                 resolved.issueTracker,
+			issueTrackerMessages:         resolved.issueTrackerMessages,
+			episodeOrders:                resolved.episodeOrders,
+			requestFulfillment:           fulfillment,
+			requestSystem:                resolved.requestSystem,
 		}),
 	}, nil
+}
+
+// checkWatchSyncCustomLists requires the custom-list server and the
+// descriptor flag to come together. Hosts call the service only for a
+// capability that sets the flag, so a flag without the server fails every
+// call, and a server without the flag is never called.
+func checkWatchSyncCustomLists(m *pluginv1.PluginManifest, registered bool) error {
+	declared := false
+	for _, descriptor := range m.GetCapabilities() {
+		if descriptor.GetType() != capability.WatchSyncProvider || !descriptor.GetWatchSyncProvider().GetProvidesCustomLists() {
+			continue
+		}
+		if !registered {
+			return fmt.Errorf("plugin capability %q sets provides_custom_lists but no WatchSyncCustomListService server is registered; pass runtime.WithWatchSyncCustomLists",
+				descriptor.GetId())
+		}
+		declared = true
+	}
+	if registered && !declared {
+		return fmt.Errorf("runtime.WithWatchSyncCustomLists registers WatchSyncCustomListService but no %s capability sets provides_custom_lists",
+			capability.WatchSyncProvider)
+	}
+	return nil
+}
+
+// checkIssueTrackerMessages requires the message server and the descriptor
+// flag to come together. Hosts call the service only for a capability that
+// sets relays_messages, so a flag without the server fails every relayed
+// comment, and a server without the flag is never called.
+func checkIssueTrackerMessages(m *pluginv1.PluginManifest, registered bool) error {
+	declared := false
+	for _, descriptor := range m.GetCapabilities() {
+		if descriptor.GetType() != capability.IssueTracker || !descriptor.GetIssueTracker().GetRelaysMessages() {
+			continue
+		}
+		if !registered {
+			return fmt.Errorf("plugin capability %q sets relays_messages but no IssueTrackerMessages server is registered; pass runtime.WithIssueTrackerMessages",
+				descriptor.GetId())
+		}
+		declared = true
+	}
+	if registered && !declared {
+		return fmt.Errorf("runtime.WithIssueTrackerMessages registers IssueTrackerMessages but no %s capability sets relays_messages",
+			capability.IssueTracker)
+	}
+	return nil
+}
+
+// checkRequestSystem requires the request_system.v1 capability and its server
+// to come together. A capability without the server fails every call, and a
+// server without the capability is never called.
+func checkRequestSystem(m *pluginv1.PluginManifest, registered bool) error {
+	for _, descriptor := range m.GetCapabilities() {
+		if descriptor.GetType() != capability.RequestSystem {
+			continue
+		}
+		if !registered {
+			return fmt.Errorf("plugin capability %q is %s but no RequestSystem server is registered; pass runtime.WithRequestSystem",
+				descriptor.GetId(), capability.RequestSystem)
+		}
+		return nil
+	}
+	if registered {
+		return fmt.Errorf("runtime.WithRequestSystem registers RequestSystem but the manifest declares no %s capability",
+			capability.RequestSystem)
+	}
+	return nil
 }

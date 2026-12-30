@@ -54,6 +54,13 @@ func TestMetadataTitleDescriptors_IncludeAliasAndLanguageFields(t *testing.T) {
 	assertFieldNumber(t, &MetadataItem{}, "title_language", 34)
 	assertFieldNumber(t, &MetadataItem{}, "title_is_fallback", 35)
 	assertFieldNumber(t, &MetadataItem{}, "title_aliases_complete", 36)
+	assertFieldNumber(t, &MetadataItem{}, "localized_titles", 38)
+	assertFieldNumber(t, &LocalizedTitle{}, "title", 1)
+	assertFieldNumber(t, &LocalizedTitle{}, "language", 2)
+	assertFieldNumber(t, &MetadataItem{}, "localized_descriptions", 39)
+	assertFieldNumber(t, &LocalizedDescription{}, "overview", 1)
+	assertFieldNumber(t, &LocalizedDescription{}, "tagline", 2)
+	assertFieldNumber(t, &LocalizedDescription{}, "language", 3)
 }
 
 func TestMetadataTextLanguageFieldNumbers(t *testing.T) {
@@ -77,7 +84,7 @@ func TestMetadataItem_OldPayloadDecodesWithOptionalTitleFields(t *testing.T) {
 		t.Fatalf("unmarshal old-style payload: %v", err)
 	}
 	if decoded.GetTitle() != "The Matrix" || decoded.GetOriginalTitle() != "The Matrix" || decoded.GetYear() != 1999 ||
-		len(decoded.GetTitleAliases()) != 0 || decoded.GetTitleLanguage() != "" || decoded.GetTitleIsFallback() || decoded.GetTitleAliasesComplete() {
+		len(decoded.GetTitleAliases()) != 0 || len(decoded.GetLocalizedTitles()) != 0 || len(decoded.GetLocalizedDescriptions()) != 0 || decoded.GetTitleLanguage() != "" || decoded.GetTitleIsFallback() || decoded.GetTitleAliasesComplete() {
 		t.Fatalf("decoded payload = %#v", &decoded)
 	}
 }
@@ -226,5 +233,59 @@ func TestPersonDetailRecordDescriptor_IncludesRefreshFields(t *testing.T) {
 		if fields.ByName(protoreflect.Name(name)) == nil {
 			t.Fatalf("PersonDetailRecord descriptor is missing %s", name)
 		}
+	}
+}
+
+// The episode order fields' wire contract: number, kind, and for the episode
+// numbers explicit presence (proto3 optional).
+func TestEpisodeOrderingFields(t *testing.T) {
+	for _, tc := range []struct {
+		message  protoreflect.ProtoMessage
+		field    string
+		number   protoreflect.FieldNumber
+		kind     protoreflect.Kind
+		presence bool
+	}{
+		{&GetSeasonsRequest{}, "ordering", 4, protoreflect.StringKind, false},
+		{&GetEpisodesRequest{}, "ordering", 5, protoreflect.StringKind, false},
+		{&EpisodeRecord{}, "absolute_number", 14, protoreflect.Int32Kind, true},
+		{&EpisodeRecord{}, "default_season_number", 15, protoreflect.Int32Kind, true},
+		{&EpisodeRecord{}, "default_episode_number", 16, protoreflect.Int32Kind, true},
+	} {
+		assertFieldNumber(t, tc.message, tc.field, tc.number)
+		field := tc.message.ProtoReflect().Descriptor().Fields().ByName(protoreflect.Name(tc.field))
+		if field.Kind() != tc.kind || field.HasPresence() != tc.presence || field.IsList() {
+			t.Errorf("%T.%s = %v (presence %v, list %v), want %v (presence %v)",
+				tc.message, tc.field, field.Kind(), field.HasPresence(), field.IsList(), tc.kind, tc.presence)
+		}
+	}
+}
+
+// An episode's default-order coordinates can be season 0 (specials), which
+// must stay distinguishable from a plugin that did not send them.
+func TestEpisodeRecord_DefaultOrderNumbersPreservePresence(t *testing.T) {
+	zero := int32(0)
+	for name, get := range map[string]func(proto.Message) *int32{
+		"absolute_number":        func(m proto.Message) *int32 { return m.(*EpisodeRecord).AbsoluteNumber },
+		"default_season_number":  func(m proto.Message) *int32 { return m.(*EpisodeRecord).DefaultSeasonNumber },
+		"default_episode_number": func(m proto.Message) *int32 { return m.(*EpisodeRecord).DefaultEpisodeNumber },
+	} {
+		t.Run(name, func(t *testing.T) {
+			present := &EpisodeRecord{AbsoluteNumber: &zero, DefaultSeasonNumber: &zero, DefaultEpisodeNumber: &zero}
+			assertOptionalInt32Presence(t, present, &EpisodeRecord{}, get)
+
+			seven := int32(7)
+			data, err := proto.Marshal(&EpisodeRecord{AbsoluteNumber: &seven, DefaultSeasonNumber: &seven, DefaultEpisodeNumber: &seven})
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded := &EpisodeRecord{}
+			if err := proto.Unmarshal(data, decoded); err != nil {
+				t.Fatal(err)
+			}
+			if value := get(decoded); value == nil || *value != 7 {
+				t.Fatalf("%s after a round trip = %v, want 7", name, value)
+			}
+		})
 	}
 }

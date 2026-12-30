@@ -95,13 +95,23 @@ type optionalServices struct {
 	authProviderChecks           pluginv1.AuthProviderChecksServer
 	networkIdentityAuth          pluginv1.NetworkIdentityAuthServer
 	configurationChecks          pluginv1.ConfigurationChecksServer
+	notificationChannel          pluginv1.NotificationChannelServer
+	watchSyncCustomLists         pluginv1.WatchSyncCustomListServiceServer
+	issueTracker                 pluginv1.IssueTrackerServer
+	issueTrackerMessages         pluginv1.IssueTrackerMessagesServer
+	episodeOrders                pluginv1.EpisodeOrdersServer
+	requestFulfillment           pluginv1.RequestFulfillmentServer
+	requestSystem                pluginv1.RequestSystemServer
 }
 
 func pluginSetWithOptionalServices(servers CapabilityServers, optional optionalServices) plugin.PluginSet {
 	// Compare fields one by one: == on the struct would panic for a server
 	// whose dynamic type is not comparable.
 	if optional.watchSyncDeviceAuthorization == nil && optional.authProviderChecks == nil &&
-		optional.networkIdentityAuth == nil && optional.configurationChecks == nil {
+		optional.networkIdentityAuth == nil && optional.configurationChecks == nil &&
+		optional.notificationChannel == nil && optional.watchSyncCustomLists == nil &&
+		optional.issueTracker == nil && optional.issueTrackerMessages == nil && optional.episodeOrders == nil && optional.requestFulfillment == nil &&
+		optional.requestSystem == nil {
 		return DefaultPluginSet(servers)
 	}
 	return plugin.PluginSet{
@@ -181,10 +191,42 @@ func (c *Client) NetworkIdentityAuth() pluginv1.NetworkIdentityAuthClient {
 	return pluginv1.NewNetworkIdentityAuthClient(c.conn)
 }
 
+// EpisodeOrders returns the client for the episode orders a metadata
+// provider lists, added in v0.37.0. Call it only for capabilities whose
+// manifest declares "episode_orders": true.
+func (c *Client) EpisodeOrders() pluginv1.EpisodeOrdersClient {
+	return pluginv1.NewEpisodeOrdersClient(c.conn)
+}
+
 // ConfigurationChecks returns the client for the plugin-defined settings
 // check added in v0.32.0. Plugins that do not serve it answer Unimplemented.
 func (c *Client) ConfigurationChecks() pluginv1.ConfigurationChecksClient {
 	return pluginv1.NewConfigurationChecksClient(c.conn)
+}
+
+// NotificationChannel returns the client for notification_channel.v1
+// destinations. Plugins that don't serve it answer Unimplemented.
+func (c *Client) NotificationChannel() pluginv1.NotificationChannelClient {
+	return pluginv1.NewNotificationChannelClient(c.conn)
+}
+
+// IssueTracker returns the client for issue_tracker.v1 trackers. Plugins that
+// don't serve it answer Unimplemented.
+func (c *Client) IssueTracker() pluginv1.IssueTrackerClient {
+	return pluginv1.NewIssueTrackerClient(c.conn)
+}
+
+// IssueTrackerMessages returns the client for an issue tracker's message
+// relay. Call it only for a capability whose descriptor sets
+// relays_messages; other plugins answer Unimplemented.
+func (c *Client) IssueTrackerMessages() pluginv1.IssueTrackerMessagesClient {
+	return pluginv1.NewIssueTrackerMessagesClient(c.conn)
+}
+
+// RequestSystem returns the client for a request_system.v1 plugin. Plugins
+// that don't serve it answer Unimplemented.
+func (c *Client) RequestSystem() pluginv1.RequestSystemClient {
+	return pluginv1.NewRequestSystemClient(c.conn)
 }
 
 func (c *Client) HttpRoutes() pluginv1.HttpRoutesClient {
@@ -197,6 +239,13 @@ func (c *Client) WatchSyncProvider() pluginv1.WatchSyncProviderClient {
 
 func (c *Client) WatchSyncDeviceAuthorization() pluginv1.WatchSyncDeviceAuthorizationServiceClient {
 	return pluginv1.NewWatchSyncDeviceAuthorizationServiceClient(c.conn)
+}
+
+// WatchSyncCustomLists returns the client for a watch-sync provider's custom
+// lists, added in v0.36.0. Call it only for a capability whose descriptor sets
+// provides_custom_lists; other plugins answer Unimplemented.
+func (c *Client) WatchSyncCustomLists() pluginv1.WatchSyncCustomListServiceClient {
+	return pluginv1.NewWatchSyncCustomListServiceClient(c.conn)
 }
 
 func (c *Client) NetworkAccessProvider() pluginv1.NetworkAccessProviderClient {
@@ -225,6 +274,27 @@ func (p *grpcPluginWithOptionalServices) GRPCServer(
 	}
 	if p.optional.configurationChecks != nil {
 		pluginv1.RegisterConfigurationChecksServer(server, p.optional.configurationChecks)
+	}
+	if p.optional.notificationChannel != nil {
+		pluginv1.RegisterNotificationChannelServer(server, p.optional.notificationChannel)
+	}
+	if p.optional.watchSyncCustomLists != nil {
+		pluginv1.RegisterWatchSyncCustomListServiceServer(server, p.optional.watchSyncCustomLists)
+	}
+	if p.optional.issueTracker != nil {
+		pluginv1.RegisterIssueTrackerServer(server, p.optional.issueTracker)
+	}
+	if p.optional.issueTrackerMessages != nil {
+		pluginv1.RegisterIssueTrackerMessagesServer(server, p.optional.issueTrackerMessages)
+	}
+	if p.optional.requestFulfillment != nil {
+		pluginv1.RegisterRequestFulfillmentServer(server, p.optional.requestFulfillment)
+	}
+	if p.optional.requestSystem != nil {
+		pluginv1.RegisterRequestSystemServer(server, p.optional.requestSystem)
+	}
+	if p.optional.episodeOrders != nil {
+		pluginv1.RegisterEpisodeOrdersServer(server, p.optional.episodeOrders)
 	}
 	return nil
 }
